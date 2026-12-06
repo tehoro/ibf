@@ -286,7 +286,7 @@ Global settings (common ones)
 - location_wordiness / area_wordiness: brief, normal, detailed.
 - location_impact_based / area_impact_based: include impact context.
 - location_thin_select / area_thin_select: reduce ensemble members for cost.
-- translation_language / translation_llm / translation_llm_fallback: optional translation settings.
+- translation_language / translation_llm / translation_llm_fallback: optional translation settings. Local Qwen4 translations automatically use low reasoning effort. IBF checks that dated forecast sections appear in order with text and retries an incomplete translation once before using any configured translation fallback.
 - temperature_unit / precipitation_unit / windspeed_unit: global unit defaults.
 
 Locations

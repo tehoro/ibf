@@ -1,3 +1,8 @@
+import pytest
+
+from ibf.llm.compliance import validate_translation_days
+from ibf.llm.settings import LLMSettings
+from ibf.pipeline import executor
 from ibf.config.models import ForecastConfig, LocationConfig, AreaConfig
 from ibf.pipeline.executor import _location_translation_language, _area_translation_language
 
@@ -29,3 +34,38 @@ def test_translation_language_defaults() -> None:
 
     assert _location_translation_language(location, config) is None
     assert _area_translation_language(area, config) is None
+
+_SOURCE = "**Sunday 31 January:** Rain.\n\n**Monday 1 February:** Dry."
+_TRANSLATED = "**Rātapu 31 Hānuere:** He ua.\n\n**Rāhina 1 Pēpuere:** He rā paki."
+
+
+@pytest.mark.parametrize("bad", [
+    "**Rātapu 31 Hānuere:** He ua.",
+    _TRANSLATED.replace("Rāhina 1", "Rātapu 31"),
+    _TRANSLATED.replace("He rā paki.", ""),
+    _TRANSLATED + "\n\n**Rātū 2 Pēpuere:** He ua.",
+])
+def test_daily_translation_rejects_missing_duplicate_empty_or_extra_days(bad):
+    with pytest.raises(ValueError):
+        validate_translation_days(_SOURCE, bad)
+
+
+def test_incomplete_translation_retries_then_falls_back(monkeypatch):
+    primary = LLMSettings("unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M", "local", "lmstudio")
+    fallback = LLMSettings("other", "local", "lmstudio")
+    config = ForecastConfig(translation_llm_fallback="lms:other")
+    monkeypatch.setattr(executor, "resolve_llm_settings", lambda *_: fallback)
+    monkeypatch.setattr(executor, "_snapshot_prompt", lambda *_: None)
+    calls = []
+
+    def generate(prompt, system, settings, *, reasoning, thinking_level, require_complete):
+        calls.append((settings.model, reasoning, require_complete))
+        return _TRANSLATED if settings is fallback else _TRANSLATED.split("\n")[0]
+
+    monkeypatch.setattr(executor, "generate_forecast_text", generate)
+    result, _, used = executor._maybe_translate(_SOURCE, "Māori", config, primary)
+    assert result == _TRANSLATED
+    assert used is fallback
+    assert calls == [(primary.model, {"reasoning_effort": "low"}, True)] * 2 + [
+        (fallback.model, None, True),
+    ]

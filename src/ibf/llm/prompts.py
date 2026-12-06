@@ -469,6 +469,13 @@ These examples show tone and structure only; always use the supplied labels and 
 """
 
 
+_WIND_TURN_RULE = (
+    "\nFor changes in the direction the wind blows from, veering means clockwise and "
+    "backing means anticlockwise in either hemisphere. For example, southeast to south "
+    "veers. If the sense of rotation is unclear, use 'turning'.\n"
+)
+
+
 def build_spot_system_prompt(
     units: UnitInstructions,
     *,
@@ -521,7 +528,7 @@ def build_spot_system_prompt(
             gust_reporting_floor=gust_reporting_floor,
             example_gust_speed=example_gust_speed,
             conversion_instructions=conversion_text,
-        ).strip() + "\n"
+        ).strip() + _WIND_TURN_RULE
 
     template = (
         SYSTEM_PROMPT_SPOT_ENSEMBLE
@@ -535,7 +542,7 @@ def build_spot_system_prompt(
         windspeed_unit_instruction=_format_unit_label(units.windspeed_primary, "wind"),
         conversion_instructions=conversion_text,
     )
-    return prompt
+    return prompt + _WIND_TURN_RULE
 
 
 _AREA_READER_FACING_RULE = (
@@ -595,7 +602,7 @@ def build_area_system_prompt(
         windspeed_unit_instruction=_format_unit_label(units.windspeed_primary, "wind"),
         conversion_instructions=conversion_text,
     )
-    return prompt + _AREA_READER_FACING_RULE
+    return prompt + _AREA_READER_FACING_RULE + _WIND_TURN_RULE
 
 
 def build_regional_system_prompt(
@@ -621,7 +628,7 @@ def build_regional_system_prompt(
         windspeed_unit_instruction=_format_unit_label(units.windspeed_primary, "wind"),
         conversion_instructions=conversion_text,
     )
-    return prompt + _AREA_READER_FACING_RULE
+    return prompt + _AREA_READER_FACING_RULE + _WIND_TURN_RULE
 
 
 def _temperature_symbol(unit: str) -> str:

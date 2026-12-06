@@ -92,3 +92,26 @@ def test_cost_summary_logs_three_decimal_places(caplog) -> None:
     assert "0.234" in caplog.text
     assert "0.345" in caplog.text
     assert "Grand total" in caplog.text
+
+
+def test_capped_qwen_translation_rejects_partial_text(monkeypatch) -> None:
+    import pytest
+
+    captured = {}
+    def create(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(usage=None, choices=[
+            SimpleNamespace(message=SimpleNamespace(content="Partial translation"), finish_reason="length")
+        ])
+
+    monkeypatch.setattr("ibf.llm.client._validate_lm_studio_model", lambda *args: None)
+    monkeypatch.setattr("ibf.llm.client.OpenAI", lambda **kwargs: SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+    ))
+    settings = LLMSettings(model="Qwen4-35B", api_key="local", provider="lmstudio")
+    with pytest.raises(ValueError, match="output token limit"):
+        _call_openai_compatible(
+            "forecast", "translate", settings, reasoning={"reasoning_effort": "low"},
+            require_complete=True,
+        )
+    assert captured["extra_body"]["reasoning_effort"] == "low"

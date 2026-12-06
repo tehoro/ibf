@@ -1327,3 +1327,18 @@ def test_location_generation_publishes_factual_forecast_when_wording_remains(mon
     assert used_settings is settings
     assert cost == 1.75
     assert len(correction_calls) == 1
+
+
+@pytest.mark.parametrize(("original", "expected"), [
+    ("southeasterlies backing south in the east", "southeasterlies veering south in the east"),
+    ("NNW winds back to NNE", "North-northwesterly winds veer to NNE"),
+    ("Winds veered from northeast to northwest.", "Winds backed from northeast to northwest."),
+    ("south-westerly winds, then veering southeast", "southwesterly winds, then backing southeast"),
+    ("northerlies backing south", "northerlies turning south"),
+    ("Winds backing from north to west.", "Winds backing from north to west."),
+    ("Showers in the east. Winds backing later.", "Showers in the east. Winds backing later."),
+    ("Winds backing the yacht.", "Winds backing the yacht."),
+])
+def test_normalise_wind_turns(original, expected):
+    assert normalise_wind_directions(original)[0] == expected
+    assert normalise_wind_directions(expected)[0] == expected

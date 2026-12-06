@@ -71,6 +71,7 @@ from ..llm import (
     repair_missing_spot_temperatures,
     validate_spot_forecast,
 )
+from ..llm.compliance import validate_translation_days
 from ..llm.prompts import UnitInstructions
 
 logger = logging.getLogger(__name__)
@@ -2469,6 +2470,7 @@ def _maybe_translate(
             snapshot_kind="translation",
             snapshot_name=language,
             operation_label=f"translation into {language}",
+            translation_source=text,
         )
         return translated, translation_cost, translation_settings
     except (OpenAIError, OSError, RuntimeError, TimeoutError, TypeError, ValueError) as exc:
@@ -2489,6 +2491,7 @@ def _generate_text_with_fallback(
     primary_settings: Optional[LLMSettings] = None,
     reasoning_enabled: bool = False,
     reasoning_level: Optional[str] = None,
+    translation_source: Optional[str] = None,
 ) -> tuple[str, LLMSettings, float]:
     """Generate text, loudly trying one configured fallback after primary failure."""
     attempts: list[tuple[str, Optional[str], Optional[LLMSettings]]] = [
@@ -2533,15 +2536,34 @@ def _generate_text_with_fallback(
                 if settings.is_google
                 else None
             )
-            _snapshot_prompt(snapshot_kind, snapshot_name, settings.model, system_prompt, prompt)
-            generated = generate_forecast_text(
-                prompt,
-                system_prompt,
-                settings,
-                reasoning=reasoning_payload,
-                thinking_level=thinking_level,
-            )
-            total_cost_cents += consume_last_cost_cents()
+            if translation_source is not None and settings.provider == "lmstudio" and re.search(
+                r"(?:^|[/_-])qwen4(?=$|[._:/-])", settings.model, re.IGNORECASE
+            ):
+                reasoning_payload = {"reasoning_effort": "low"}
+                logger.info("Using low Qwen4 reasoning effort for %s", operation_label)
+
+            attempt_prompt = prompt
+            for attempt in range(2 if translation_source is not None else 1):
+                _snapshot_prompt(snapshot_kind, snapshot_name, settings.model, system_prompt, attempt_prompt)
+                try:
+                    generated = generate_forecast_text(
+                        attempt_prompt, system_prompt, settings, reasoning=reasoning_payload,
+                        thinking_level=thinking_level,
+                        require_complete=translation_source is not None,
+                    )
+                    total_cost_cents += consume_last_cost_cents()
+                    if translation_source is not None:
+                        validate_translation_days(translation_source, generated)
+                    break
+                except ValueError as exc:
+                    if translation_source is None or attempt:
+                        raise
+                    total_cost_cents += consume_last_cost_cents()
+                    logger.warning("Retrying %s after invalid translation: %s", operation_label, exc)
+                    attempt_prompt = (
+                        f"{prompt}\n\nTranslate again in full. The previous attempt failed validation: "
+                        f"{exc}. Include each dated heading in order and its full forecast paragraph."
+                    )
             if not generated:
                 raise RuntimeError("the model returned no usable text")
             return generated, settings, total_cost_cents

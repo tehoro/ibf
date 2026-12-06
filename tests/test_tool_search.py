@@ -23,13 +23,13 @@ def _message(calls=()):
     )
 
 
-def _call(call_id, query):
+def _call(call_id, query, bucket="exposure"):
     return {
         "type": "function",
         "id": call_id,
         "function": {
             "name": "web_search",
-            "arguments": json.dumps({"query": query, "bucket": "exposure"}),
+            "arguments": json.dumps({"query": query, "bucket": bucket}),
         },
     }
 
@@ -107,3 +107,60 @@ def test_model_cannot_exceed_search_budget_in_one_turn(monkeypatch, tmp_path):
     with pytest.raises(ContextResearchError, match="no usable evidence"):
         _lookup(tmp_path)
     assert search.call_count == tool_search.MAX_SEARCHES
+
+
+def test_area_guidance_tracks_accepted_evidence_not_query(monkeypatch, tmp_path):
+    from ibf.api.context_research import EvidenceItem, ResearchLocation
+
+    chat = _model(monkeypatch, [
+        _message([_call("a", "Cork Belfast bridges"), _call("b", "Cork flooding")]),
+        _message(), _message(),
+    ])
+    search = MagicMock(return_value=[
+        EvidenceItem("exposure", "", "https://example.org", "Cork", "example.org",
+                     None, [], "", ["Cork harbour and low-lying roads."])
+    ])
+    monkeypatch.setattr(tool_search, "_exa_search", search)
+    places = (ResearchLocation("Cork", 51.9, -8.5, "IE", admin1="Munster"),
+              ResearchLocation("Belfast", 54.6, -5.9, "GB", admin1="Northern Ireland"))
+    tool_search.research_with_tools(
+        LLMSettings("qwen", "local", "lmstudio", base_url="http://localhost:8000/v1"),
+        "Ireland", "area", places, "Island of Ireland", datetime(2026, 12, 6, tzinfo=timezone.utc),
+        None, tmp_path,
+    )
+    search.assert_called_once()
+    messages = chat.call_args.kwargs["messages"]
+    assert messages[-1]["role"] == "user"
+    assert "Northern Ireland, GB (Belfast)" in messages[-1]["content"]
+    feedback = [m["content"] for m in messages if m["role"] == "tool"][-1]
+    assert "Choose an unsearched category" in feedback
+    assert "Northern Ireland, GB (Belfast)" in feedback
+    assert "Munster" not in feedback
+
+
+def test_area_preserves_search_slot_for_second_exposure_region(monkeypatch, tmp_path):
+    from ibf.api.context_research import EvidenceItem, ResearchLocation
+
+    first = [_call(bucket, "Cork " + bucket, bucket) for bucket in tool_search.BUCKETS]
+    _model(monkeypatch, [
+        _message(first),
+        _message([_call("extra-event", "Cork market", "events"),
+                  _call("extra-warning", "Cork flood warnings", "current")]),
+        _message([_call("elsewhere", "Belfast flood defences")]),
+    ])
+
+    def search(query, bucket, stamp):
+        return [EvidenceItem(bucket, query, "https://example.org", query, "example.org",
+                             None, [], stamp, ["Flood defences, event on 8 December 2026."])]
+
+    lookup = MagicMock(side_effect=search)
+    monkeypatch.setattr(tool_search, "_exa_search", lookup)
+    research = tool_search.research_with_tools(
+        LLMSettings("qwen", "local", "lmstudio", base_url="http://localhost:8000/v1"),
+        "Ireland", "area",
+        (ResearchLocation("Cork", 51.9, -8.5, "IE", admin1="Munster"),
+         ResearchLocation("Belfast", 54.6, -5.9, "GB", admin1="Northern Ireland")),
+        "Island of Ireland", datetime(2026, 12, 6, tzinfo=timezone.utc), None, tmp_path,
+    )
+    assert lookup.call_count == 6
+    assert [b.query for b in research.batches][-2:] == ["Cork market", "Belfast flood defences"]

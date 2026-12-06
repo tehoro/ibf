@@ -47,6 +47,7 @@ def generate_forecast_text(
     *,
     reasoning: Optional[dict] = None,
     thinking_level: Optional[str] = None,
+    require_complete: bool = False,
 ) -> str:
     """
     Execute the LLM request and return the cleaned forecast text.
@@ -65,7 +66,9 @@ def generate_forecast_text(
     _reset_last_cost()
     if settings.is_google:
         return _call_gemini(prompt, system_prompt, settings, thinking_level=thinking_level)
-    return _call_openai_compatible(prompt, system_prompt, settings, reasoning=reasoning)
+    return _call_openai_compatible(
+        prompt, system_prompt, settings, reasoning=reasoning, require_complete=require_complete,
+    )
 
 
 def _call_openai_compatible(
@@ -74,6 +77,7 @@ def _call_openai_compatible(
     settings: LLMSettings,
     *,
     reasoning: Optional[dict],
+    require_complete: bool = False,
 ) -> str:
     """Call an OpenAI-compatible Chat Completions endpoint and clean the result."""
     if settings.provider == "lmstudio":
@@ -118,6 +122,8 @@ def _call_openai_compatible(
         provider=settings.provider,
     )
     _LAST_COST_CENTS.set(cost_cents)
+    if require_complete and response.choices and response.choices[0].finish_reason == "length":
+        raise ValueError("translation reached the output token limit")
     message = response.choices[0].message if response.choices else None
     raw_text = _coerce_message_content(getattr(message, "content", None))
     if not raw_text and message is not None:

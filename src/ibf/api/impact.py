@@ -21,6 +21,7 @@ from ..llm import LLMSettings, consume_last_cost_cents, generate_forecast_text, 
 from ..llm.usage import log_gemini_usage_and_cost, log_openai_usage_and_cost
 from ..util import ensure_directory, get_local_now, safe_unlink, write_text_file
 from ..util.env import force_gemini_api_key
+from .event_dates import event_date_spans
 from .tool_search import research_with_tools
 from .context_research import (
     BRAVE_RESEARCH_VERSION,
@@ -827,6 +828,10 @@ def _build_brave_synthesis_prompt(
         "events-bucket evidence. If no accepted evidence supports a section, use the exact No "
         "relevant items found bullet.",
     ]
+    lines.append("For multi-day events retain supported opening days, closures and exceptions.")
+    if research.context_type in {"area", "regional"}:
+        lines.append("Select examples across the area where evidence allows. Name the locality "
+                     "or jurisdiction each impact or threshold applies to.")
     if extra_context and extra_context.strip():
         lines.extend(["", "LOCAL CONTEXT (authoritative user-supplied information):", extra_context.strip()])
     lines.extend(["", "WEB EVIDENCE:"])
@@ -1032,75 +1037,14 @@ def _upcoming_event_bullet_errors(
         elif not evidence_markers.issubset(event_source_markers):
             errors.append("upcoming event cited from non-events evidence")
 
-    dates = _extract_exact_dates(text)
-    if not dates:
+    spans = event_date_spans(text)
+    if not spans:
         errors.append("upcoming event without an exact date")
-    elif event_start and event_end:
-        # A genuine event range may begin before the forecast window or end after
-        # it. Retain it when the range overlaps the window; a one-day event must
-        # itself fall inside the window.
-        if len(dates) == 1:
-            overlaps = event_start <= dates[0] <= event_end
-        else:
-            overlaps = min(dates) <= event_end and max(dates) >= event_start
-        if not overlaps:
-            errors.append("upcoming event outside the allowed date window")
+    elif event_start and event_end and not any(
+        first <= event_end and last >= event_start for first, last in spans
+    ):
+        errors.append("upcoming event outside the allowed date window")
     return errors
-
-
-def _extract_exact_dates(text: str) -> list[date]:
-    """Extract supported exact calendar dates from a context bullet."""
-    months = (
-        "January|February|March|April|May|June|July|August|September|October|November|December"
-    )
-    extracted: list[date] = []
-
-    def add_date(month_name: str, day_text: str, year_text: str) -> None:
-        try:
-            value = datetime.strptime(
-                f"{month_name} {day_text} {year_text}", "%B %d %Y"
-            ).date()
-        except ValueError:
-            return
-        if value not in extracted:
-            extracted.append(value)
-
-    range_separator = r"\s*(?:-|–|—|to|through)\s*"
-    cross_month_range = re.compile(
-        rf"\b({months})\s+(\d{{1,2}}){range_separator}"
-        rf"({months})\s+(\d{{1,2}}),?\s+(\d{{4}})\b",
-        flags=re.IGNORECASE,
-    )
-    same_month_range = re.compile(
-        rf"\b({months})\s+(\d{{1,2}}){range_separator}"
-        rf"(\d{{1,2}}),?\s+(\d{{4}})\b",
-        flags=re.IGNORECASE,
-    )
-    for match in cross_month_range.finditer(text):
-        add_date(match.group(1).title(), match.group(2), match.group(5))
-        add_date(match.group(3).title(), match.group(4), match.group(5))
-    for match in same_month_range.finditer(text):
-        add_date(match.group(1).title(), match.group(2), match.group(4))
-        add_date(match.group(1).title(), match.group(3), match.group(4))
-
-    patterns = (
-        (r"\b\d{4}-\d{2}-\d{2}\b", "%Y-%m-%d"),
-        (rf"\b\d{{1,2}}\s+(?:{months})\s+\d{{4}}\b", "%d %B %Y"),
-        (rf"\b(?:{months})\s+\d{{1,2}},?\s+\d{{4}}\b", None),
-    )
-    for pattern, format_string in patterns:
-        for match in re.finditer(pattern, text, flags=re.IGNORECASE):
-            raw = match.group(0)
-            formats = (format_string,) if format_string else ("%B %d, %Y", "%B %d %Y")
-            for candidate in formats:
-                try:
-                    value = datetime.strptime(raw, candidate).date()
-                except ValueError:
-                    continue
-                if value not in extracted:
-                    extracted.append(value)
-                break
-    return extracted
 
 
 def _strip_private_source_markers(text: str) -> str:

@@ -258,3 +258,24 @@ def test_brave_rejects_wrong_place_evidence_and_records_it(tmp_path, monkeypatch
         "failed place, source-quality, freshness, or event-window validation"
     )
     assert all("Waitaki" not in item.title for item in result.evidence)
+
+
+@pytest.mark.parametrize(("excerpt", "accepted"), [
+    ("Runs from 25 November to 23 December 2026, Tuesday to Sunday.", True),
+    ("Saturday 14 November to Tuesday 22 December 2026", True),
+    ("Nov 25th–Dec 23rd, 2026", True),
+    ("5–18 December 2026", True),
+    ("Dec 4–18, 2026", True),
+    ("December 5 to January 3, 2027", True),
+    ("2026-12-01 through 2026-12-19", True),
+    ("Published on 7 December 2026. Festival held 22 November 2026.", False),
+    ("Concerts on 25 November 2026 and 23 December 2026.", False),
+    ("25 November to 23 December", False),
+    ("December 32, 2026", False),
+])
+def test_event_evidence_window(excerpt, accepted):
+    from ibf.api.context_research import EvidenceItem, _evidence_has_date_in_window
+    from datetime import date
+
+    item = EvidenceItem("events", "", "", "Festival", "", "2026-12-07", [], "", [excerpt])
+    assert _evidence_has_date_in_window(item, date(2026, 12, 6), date(2026, 12, 16)) is accepted

@@ -354,6 +354,55 @@ _COMPASS_STEMS = {
 }
 
 
+# Compass points are ordered clockwise from north. Match only explicit turns
+# so a place mentioned elsewhere in a sentence cannot supply a missing bearing.
+_WIND_POINTS = {}
+for _index, (_abbr, _stem) in enumerate(_COMPASS_STEMS.items()):
+    for _name in (_abbr.lower(), _stem, _stem + "erly", _stem + "erlies"):
+        _WIND_POINTS[_name.replace("-", "")] = _index
+_CARDINAL = r"(?:north|south|east|west)"
+_POINT = rf"(?:{_CARDINAL}(?:[- ]?{_CARDINAL}){{0,2}}(?:erly|erlies)?|{'|'.join(_COMPASS_STEMS)})"
+_TURN_VERBS = (("veer", "back", "turn"), ("veers", "backs", "turns"),
+               ("veered", "backed", "turned"), ("veering", "backing", "turning"))
+_TURN_RE = re.compile(r"\b(?:veer(?:s|ed|ing)?|back(?:s|ed|ing)?)\b", re.I)
+_BEFORE_TURN = re.compile(
+    rf"\b(?P<start>{_POINT})\b(?:\s+(?:winds?|breezes?))?,?\s+"
+    r"(?:(?:then|later|will|gradually|before|and)\s+)*$", re.I,
+)
+_AFTER_TURN = re.compile(rf"\s+(?:(?:to|towards?)\s+)?(?:the\s+)?(?P<end>{_POINT})\b", re.I)
+_FROM_TO_TURN = re.compile(
+    rf"\s+from\s+(?:the\s+)?(?P<start>{_POINT})\s+to\s+(?:the\s+)?(?P<end>{_POINT})\b", re.I,
+)
+
+
+def _correct_wind_turns(text: str, findings: list[WindDirectionFinding]) -> str:
+    def correct(verb: re.Match[str]) -> str:
+        after = _FROM_TO_TURN.match(text, verb.end())
+        if after:
+            start = after["start"]
+        else:
+            before = _BEFORE_TURN.search(text[:verb.start()])
+            after = _AFTER_TURN.match(text, verb.end())
+            if not before or not after:
+                return verb[0]
+            if re.search(r"\b(?:in|across|over) (?:the )?$", text[:before.start()], re.I):
+                return verb[0]
+            start = before["start"]
+        start_index = _WIND_POINTS.get(re.sub(r"[- ]", "", start.lower()))
+        end_index = _WIND_POINTS.get(re.sub(r"[- ]", "", after["end"].lower()))
+        if start_index is None or end_index is None:
+            return verb[0]
+        steps = (end_index - start_index) % 16
+        forms = next(row for row in _TURN_VERBS if verb[0].lower() in row)
+        replacement = forms[2] if steps in (0, 8) else forms[0 if steps < 8 else 1]
+        replacement = _preserve_initial_case(replacement, verb[0])
+        if replacement != verb[0]:
+            findings.append(WindDirectionFinding("wind-turn", verb[0], replacement))
+        return replacement
+
+    return _TURN_RE.sub(correct, text)
+
+
 def normalise_wind_directions(
     forecast_text: str,
 ) -> tuple[str, tuple[WindDirectionFinding, ...]]:
@@ -445,6 +494,7 @@ def normalise_wind_directions(
         return replacement
 
     processed = _ABBREVIATION_SHIFT_RE.sub(replace_abbreviation_shift, processed)
+    processed = _correct_wind_turns(processed, repaired_findings)
     residual = find_malformed_wind_directions(processed)
     return processed, tuple(repaired_findings) + residual
 
@@ -1389,6 +1439,33 @@ def _measurement_keys(text: str) -> set[str]:
 
 def _normalise_measurement(value: str) -> str:
     return re.sub(r"\s+", "", value.strip().lower())
+
+
+def validate_translation_days(source: str, translated: str) -> None:
+    """Check ordered calendar days and their forecast bodies across languages."""
+    heading_re = re.compile(r"(?m)^[ \t]*(?:\*\*([^*\n]+)\*\*|#{1,6}[ \t]+([^\n]+))")
+    expected = []
+    for heading in heading_re.finditer(source):
+        date = _DATE_KEY_RE.search(heading[1] or heading[2])
+        if date:
+            expected.append(int(date["day"]))
+    if not expected:
+        return
+
+    # Match the day numbers even when translated month and weekday names differ.
+    dated = []
+    for heading in heading_re.finditer(translated):
+        numbers = re.findall(r"(?<!\d)\d{1,2}(?!\d)", heading[1] or heading[2])
+        if numbers:
+            dated.append((heading, numbers))
+    if len(dated) != len(expected):
+        raise ValueError(f"expected {len(expected)} dated forecast sections, received {len(dated)}")
+    for index, (day, (heading, numbers)) in enumerate(zip(expected, dated)):
+        if day not in map(int, numbers):
+            raise ValueError(f"expected day {day} in translated section {index + 1}")
+        end = dated[index + 1][0].start() if index + 1 < len(dated) else len(translated)
+        if not any(char.isalpha() for char in translated[heading.end():end]):
+            raise ValueError(f"translated day {day} has no forecast text")
 
 
 def _date_key(label: str) -> str:

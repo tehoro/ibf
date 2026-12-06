@@ -18,6 +18,8 @@ import requests
 
 from ..util import ensure_directory, format_request_exception, get_local_now, write_text_file
 
+from .event_dates import event_date_spans
+
 logger = logging.getLogger(__name__)
 
 BRAVE_LLM_CONTEXT_URL = "https://api.search.brave.com/res/v1/llm/context"
@@ -26,7 +28,7 @@ EVIDENCE_CACHE_DIR = ensure_directory("ibf_cache/impact/evidence")
 STATIC_EVIDENCE_MAX_AGE_DAYS = 60
 EVENT_EVIDENCE_MAX_AGE_DAYS = 3
 EVENT_LOOKAHEAD_DAYS = 10
-BRAVE_RESEARCH_VERSION = 2
+BRAVE_RESEARCH_VERSION = 3
 _CACHE_SCHEMA_VERSION = BRAVE_RESEARCH_VERSION
 _MAX_GAP_SEARCHES = 1
 _UNSUITABLE_EVIDENCE_HOST_SUFFIXES = ("substack.com", "wikipedia.org")
@@ -747,33 +749,12 @@ def _contains_place_phrase(haystack: str, alias: str) -> bool:
 
 
 def _evidence_has_date_in_window(item: EvidenceItem, start: date, end: date) -> bool:
-    """Require event evidence itself to contain an exact date in the allowed window."""
-    text = " ".join([item.title, *item.passages])
-    months = (
-        "January|February|March|April|May|June|July|August|September|October|November|December"
+    """Check the title and individual excerpts, excluding search metadata."""
+    return any(
+        first <= end and last >= start
+        for text in (item.title, *item.passages)
+        for first, last in event_date_spans(text)
     )
-    candidates: list[tuple[str, tuple[str, ...]]] = [
-        (r"\b\d{4}-\d{2}-\d{2}\b", ("%Y-%m-%d",)),
-        (
-            rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{months})\s+\d{{4}}\b",
-            ("%d %B %Y",),
-        ),
-        (
-            rf"\b(?:{months})\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{4}}\b",
-            ("%B %d, %Y", "%B %d %Y"),
-        ),
-    ]
-    for pattern, formats in candidates:
-        for match in re.finditer(pattern, text, flags=re.IGNORECASE):
-            raw = re.sub(r"(?<=\d)(?:st|nd|rd|th)\b", "", match.group(0), flags=re.IGNORECASE)
-            for format_string in formats:
-                try:
-                    value = datetime.strptime(raw, format_string).date()
-                except ValueError:
-                    continue
-                if start <= value <= end:
-                    return True
-    return False
 
 
 def _has_current_hazard_signal(item: EvidenceItem) -> bool:

@@ -23,6 +23,9 @@ from .context_research import (
     EvidenceItem,
     ResearchLocation,
     ResearchResult,
+    _contains_place_phrase,
+    _normalize_place_text,
+    _primary_place_name,
     validated_search_batch,
 )
 
@@ -108,6 +111,51 @@ def _exa_search(query: str, bucket: str, retrieved_at: str) -> list[EvidenceItem
     return items
 
 
+def _area_coverage_gaps(locations: tuple[ResearchLocation, ...], items: list[EvidenceItem]) -> list[str]:
+    """Identify geographic gaps using accepted source text, independently of query wording."""
+    groups: dict[str, list[ResearchLocation]] = {}
+    for place in locations:
+        region = ", ".join(filter(None, (place.admin1, place.country_code)))
+        groups.setdefault(region or _primary_place_name(place.name), []).append(place)
+    evidence = [
+        _normalize_place_text(text)
+        for item in items
+        for text in (item.title, *item.passages)
+    ]
+    gaps = []
+    for region, places in groups.items():
+        aliases = {_primary_place_name(p.name) for p in places}
+        aliases.update(p.admin2 for p in places if p.admin2)
+        aliases.update(p.admin1 for p in places if p.admin1)
+        normalized = {name for alias in aliases if (name := _normalize_place_text(alias))}
+        if not any(_contains_place_phrase(text, name) for name in normalized for text in evidence):
+            examples = ", ".join(_primary_place_name(p.name) for p in places[:3])
+            gaps.append(f"{region} ({examples})")
+    return gaps
+
+
+def _exposure_followup(locations: tuple[ResearchLocation, ...], research: ResearchResult) -> str:
+    if sum(batch.bucket == "exposure" for batch in research.batches) != 1:
+        return ""
+    exposure = [item for item in research.evidence if item.bucket == "exposure"]
+    gaps = _area_coverage_gaps(locations, exposure)
+    if not gaps:
+        return ""
+    return ("Use an exposure search for a named place in another region. "
+            "Regions without local exposure evidence: " + "; ".join(gaps))
+
+
+def _area_search_guidance(locations: tuple[ResearchLocation, ...], research: ResearchResult) -> str:
+    gaps = _area_coverage_gaps(locations, research.evidence)
+    remaining = [b for b in BUCKETS if all(batch.bucket != b for batch in research.batches)]
+    return (
+        "Spread the four research topics across different parts of the area. Include specific "
+        "places in queries. Use follow-ups for geographic gaps and weak evidence. "
+        f"Categories still to search: {', '.join(remaining) or 'none'}. "
+        f"Regions without named evidence: {'; '.join(gaps) or 'none'}."
+    )
+
+
 def research_with_tools(
     settings: LLMSettings,
     name: str,
@@ -146,11 +194,18 @@ def research_with_tools(
         },
     ]
     research = ResearchResult(name, context_type, [])
+    area_search = context_type in {"area", "regional"} and bool(locations)
+    if area_search:
+        messages[1]["content"] += (
+            "\nReserve two exposure searches for geographically distinct places if the first "
+            "one only covers part of the area. " + _area_search_guidance(locations, research)
+        )
+    requested_gap_search = False
     seen = set()
     with OpenAI(
-        api_key=settings.api_key, base_url=settings.base_url, timeout=90, max_retries=0
+        api_key=settings.api_key, base_url=settings.base_url, timeout=min(settings.timeout_seconds or 180, 180), max_retries=0
     ) as client:
-        for _ in range(MAX_SEARCHES):
+        for _ in range(MAX_SEARCHES + (2 if area_search else 0)):
             try:
                 response = client.chat.completions.create(
                     model=settings.model,
@@ -166,6 +221,16 @@ def research_with_tools(
                 raise ContextResearchError("Local model returned no search plan.")
             message = response.choices[0].message
             if not message.tool_calls:
+                if area_search and not requested_gap_search and research.batches:
+                    followup = _exposure_followup(locations, research)
+                    if followup:
+                        messages.append(message.model_dump(exclude_none=True))
+                        messages.append({
+                            "role": "user",
+                            "content": followup,
+                        })
+                        requested_gap_search = True
+                        continue
                 break
             messages.append(message.model_dump(exclude_none=True))
             for call in message.tool_calls:
@@ -187,7 +252,15 @@ def research_with_tools(
                     raise ContextResearchError("Invalid web_search query or bucket.")
                 key = " ".join(query.casefold().split())
                 feedback = "Query already executed. Use the previous evidence."
-                if key not in seen:
+                used_buckets = {batch.bucket for batch in research.batches}
+                followup = _exposure_followup(locations, research) if area_search else ""
+                if area_search and bucket in used_buckets and len(used_buckets) < len(BUCKETS):
+                    feedback = "Choose an unsearched category before repeating this one."
+                elif followup and len(used_buckets) == len(BUCKETS) and bucket != "exposure" and (
+                    len(seen) == MAX_SEARCHES - 1 or bucket != "events"
+                ):
+                    feedback = followup
+                elif key not in seen:
                     seen.add(key)
                     stamp = datetime.now(now.tzinfo).isoformat()
                     items = _exa_search(query, bucket, stamp)
@@ -219,6 +292,8 @@ def research_with_tools(
                         ],
                         ensure_ascii=False,
                     )
+                if area_search:
+                    feedback += "\n" + _area_search_guidance(locations, research)
                 messages.append(
                     {"role": "tool", "tool_call_id": call.id, "content": feedback}
                 )
