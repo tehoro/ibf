@@ -102,10 +102,10 @@ class ForecastConfig(BaseModel):
             ``compact`` is used only for deterministic spot forecasts.
         lm_studio_base_url: Optional local model server URL for ``lms:`` models.
         context_provider: Impact-context research provider (recommended ``llm-search`` or
-            experimental ``brave``).
+            experimental ``brave`` and ``tool-search``).
         context_llm: Model used for impact-context search or experimental Brave evidence synthesis;
             defaults to ``gemini-3.7-flash`` when unset.
-        context_fallback_llm: Hosted-search model used if the Brave path fails.
+        context_fallback_llm: Hosted-search model used if Brave or tool-search fails.
         translation_language: Global default translation language.
         translation_llm: Specific LLM to use for translation.
         translation_llm_fallback: Optional model used when the primary translation model fails.
@@ -130,7 +130,7 @@ class ForecastConfig(BaseModel):
     llm_fallback: Optional[str] = None
     prompt_profile: Literal["standard", "compact"] = "standard"
     lm_studio_base_url: Optional[str] = None
-    context_provider: Literal["llm-search", "brave"] = "llm-search"
+    context_provider: Literal["llm-search", "brave", "tool-search"] = "llm-search"
     context_llm: Optional[str] = None
     context_fallback_llm: Optional[str] = None
     translation_language: Optional[str] = None
@@ -166,6 +166,10 @@ class ForecastConfig(BaseModel):
                 raise ValueError(f"{field_name} cannot be blank.")
         if self.lm_studio_base_url is not None and not str(self.lm_studio_base_url).strip():
             raise ValueError("lm_studio_base_url cannot be blank.")
+        if self.context_provider == "tool-search":
+            model = (self.context_llm or "").strip()
+            if not model.lower().startswith("lms:") or not model[4:].strip():
+                raise ValueError("tool-search requires context_llm = 'lms:<served-model-id>'.")
         if self.context_llm:
             raw = str(self.context_llm).strip()
             if self.context_provider == "llm-search" and raw and not _is_search_capable_context_llm(raw):

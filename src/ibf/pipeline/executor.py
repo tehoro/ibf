@@ -2414,6 +2414,8 @@ def _context_provenance_label(
     model = getattr(context, "model", None)
     if provider == "brave":
         method = f"Brave Search, summarised using {_configured_model_provenance_label(model)}"
+    elif provider == "tool-search":
+        method = f"Exa web searches chosen and summarised by {_configured_model_provenance_label(model)}"
     elif provider == "llm-search" and (model or "").lower().lstrip().startswith(
         ("gemini-", "google/gemini-")
     ):

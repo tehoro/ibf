@@ -289,40 +289,8 @@ class BraveContextResearchProvider:
         payload = self._request(query, locations, freshness=freshness)
         retrieved_at = datetime.now(timezone.utc).isoformat()
         extracted = _extract_evidence(payload, bucket, query, retrieved_at)
-        evidence, rejected = _filter_usable_evidence(
-            extracted,
-            name=name,
-            context_type=context_type,
-            locations=locations,
-        )
-        if bucket == "events":
-            event_end = local_now.date() + timedelta(days=EVENT_LOOKAHEAD_DAYS)
-            in_window = [
-                item
-                for item in evidence
-                if _evidence_has_date_in_window(item, local_now.date(), event_end)
-            ]
-            rejected.extend(item for item in evidence if item not in in_window)
-            evidence = in_window
-        elif bucket == "current":
-            current_evidence = [item for item in evidence if _has_current_hazard_signal(item)]
-            rejected.extend(item for item in evidence if item not in current_evidence)
-            evidence = current_evidence
-        if rejected:
-            logger.warning(
-                "Rejected %d Brave source(s) failing evidence validation for %s (%s): %s",
-                len(rejected),
-                name,
-                bucket,
-                "; ".join(item.title for item in rejected[:5]),
-            )
-        return ResearchBatch(
-            bucket=bucket,
-            query=query,
-            retrieved_at=retrieved_at,
-            local_date=local_now.date().isoformat(),
-            evidence=evidence,
-            rejected_evidence=rejected,
+        return validated_search_batch(
+            extracted, name, context_type, locations, bucket, query, retrieved_at, local_now,
             request_count=1,
         )
 
@@ -453,6 +421,50 @@ class BraveContextResearchProvider:
         }
         write_text_file(path, json.dumps(payload, indent=2, ensure_ascii=False))
         batch.cache_path = path
+
+
+def validated_search_batch(
+    extracted: list[EvidenceItem], name: str, context_type: str,
+    locations: tuple[ResearchLocation, ...], bucket: str, query: str,
+    retrieved_at: str, local_now: datetime, *, request_count: int = 0,
+) -> ResearchBatch:
+    """Apply place, freshness and event checks to retrieved evidence."""
+    evidence, rejected = _filter_usable_evidence(
+        extracted,
+        name=name,
+        context_type=context_type,
+        locations=locations,
+    )
+    if bucket == "events":
+        event_end = local_now.date() + timedelta(days=EVENT_LOOKAHEAD_DAYS)
+        in_window = [
+            item
+            for item in evidence
+            if _evidence_has_date_in_window(item, local_now.date(), event_end)
+        ]
+        rejected.extend(item for item in evidence if item not in in_window)
+        evidence = in_window
+    elif bucket == "current":
+        current_evidence = [item for item in evidence if _has_current_hazard_signal(item)]
+        rejected.extend(item for item in evidence if item not in current_evidence)
+        evidence = current_evidence
+    if rejected:
+        logger.warning(
+            "Rejected %d search source(s) failing evidence validation for %s (%s): %s",
+            len(rejected),
+            name,
+            bucket,
+            "; ".join(item.title for item in rejected[:5]),
+        )
+    return ResearchBatch(
+        bucket=bucket,
+        query=query,
+        retrieved_at=retrieved_at,
+        local_date=local_now.date().isoformat(),
+        evidence=evidence,
+        rejected_evidence=rejected,
+        request_count=request_count,
+    )
 
 
 def _build_search_specs(

@@ -124,7 +124,7 @@ Impact context note:
 - `context_provider = "brave"` is retained as an experimental option. It performs multiple Brave
   searches, then pays the selected local or cloud model to synthesise those results.
 - If impact context cannot be obtained, IBF loudly logs the failure and continues without that
-  extra context. Configure `context_fallback_llm` only if an experimental Brave run should try the
+  extra context. Configure `context_fallback_llm` only if a Brave or tool-search run should try the
   recommended hosted-search method once.
 - Generated forecast pages identify the language model that actually wrote the forecast and, when
   applicable, the model that produced the translation. The expanded impact-context panel also
@@ -213,6 +213,20 @@ context_llm = "lms:exact-loaded-gemma-4-model-id"
 context_fallback_llm = "gemini-3.7-flash"
 ```
 
+For model-directed research, select a local server that supports OpenAI-compatible chat
+function calls. The local model chooses up to six web searches and can refine its queries
+after reading the results. IBF sends the queries to Exa's public, rate-limited search
+endpoint. No search API key is required. The local model then writes the context from
+accepted evidence. IBF stores the queries, excerpts, source URLs and cited synthesis in
+the impact evidence cache. Impact-based forecasts must be enabled for the relevant scope.
+
+```toml
+context_provider = "tool-search"
+context_llm = "lms:unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
+lm_studio_base_url = "http://localhost:8000/v1"  # use the server address reachable by IBF
+location_impact_based = true
+```
+
 Outputs and File Structure
 --------------------------
 
@@ -225,7 +239,7 @@ Caches (created automatically under ./ibf_cache):
 - forecasts: raw Open-Meteo responses
 - processed: processed datasets used for prompts
 - impact: cached impact context text
-- impact/evidence: private Gemini grounding queries/sources and experimental Brave evidence records
+- impact/evidence: private Gemini grounding queries/sources and evidence records for Brave and tool-search
 - prompts: snapshots of LLM prompts (auto-cleaned)
 - geocode: geocoding and country lookup caches
 
@@ -558,8 +572,8 @@ Global settings:
 | `llm_fallback` | Optional model tried once if forecast writing fails. | May use a different provider. Primary failure is logged prominently. |
 | `prompt_profile` | Forecast-writing prompt profile: `standard` or `compact`. | Defaults to `standard`; `compact` affects deterministic spot forecasts only. |
 | `lm_studio_base_url` | Local OpenAI-compatible server address. | Used for every `lms:` choice; defaults to `http://localhost:1234/v1`; the field name is retained for compatibility. |
-| `context_provider` | Impact research method. | `llm-search` is the recommended default; `brave` is an experimental controlled-evidence option. |
-| `context_llm` | Hosted-search model or experimental Brave evidence-synthesis model. | `llm-search` requires Gemini/OpenAI; `brave` supports any configured model provider. Defaults to `gemini-3.7-flash`. |
+| `context_provider` | Impact research method. | `llm-search` is the recommended default; `brave` uses preset searches and `tool-search` uses model-directed searches. |
+| `context_llm` | Model used for impact research and synthesis. | `llm-search` requires Gemini/OpenAI; `brave` supports any configured provider and `tool-search` requires an explicit `lms:` model. Defaults to `gemini-3.7-flash`. |
 | `context_fallback_llm` | Optional fallback if the Brave path fails. | Must be a Gemini or OpenAI model because it invokes the existing hosted web-search path. |
 | `translation_llm` | Optional model used for translations only. | Used only if translation is enabled. |
 | `translation_llm_fallback` | Optional model tried once if translation fails. | May use a different provider. |
@@ -692,6 +706,7 @@ The research provider and the model are separate choices:
 | `context_provider` | Retrieval | Allowed `context_llm` | Notes |
 | --- | --- | --- | --- |
 | `llm-search` | Gemini Google Search or OpenAI web search tool | Direct Gemini or OpenAI | **Recommended with `gemini-3.7-flash`.** One primary context job is reused for up to three local days; the hosted provider decides its searches. |
+| `tool-search` | Model-directed Exa web searches | Local Model Server (`lms:`) | Requires chat function calling. Supports an explicit hosted-search fallback. |
 | `brave` | IBF-controlled Brave LLM Context requests | Local Model Server, OpenRouter, Gemini, or OpenAI | **Experimental.** Brave returns evidence and the separately selected model synthesises it, adding cost and complexity. |
 
 The recommended hosted-search path:

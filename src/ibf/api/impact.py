@@ -17,10 +17,11 @@ from openai import OpenAI, OpenAIError
 
 from ..config import ForecastConfig
 from ..config.settings import Secrets, get_secrets
-from ..llm import consume_last_cost_cents, generate_forecast_text, resolve_llm_settings
+from ..llm import LLMSettings, consume_last_cost_cents, generate_forecast_text, resolve_llm_settings
 from ..llm.usage import log_gemini_usage_and_cost, log_openai_usage_and_cost
 from ..util import ensure_directory, get_local_now, safe_unlink, write_text_file
 from ..util.env import force_gemini_api_key
+from .tool_search import research_with_tools
 from .context_research import (
     BRAVE_RESEARCH_VERSION,
     BraveContextResearchProvider,
@@ -100,8 +101,8 @@ def fetch_impact_context(
         timezone_name: Local timezone for date calculations.
         context_llm: LLM identifier to use for impact context generation.
         extra_context: Optional user-supplied context to prioritize.
-        context_provider: ``llm-search`` or ``brave``.
-        context_fallback_llm: Optional hosted-search model used after a Brave failure.
+        context_provider: Hosted, Brave, or local tool-search research.
+        context_fallback_llm: Optional hosted-search model used after a Brave or tool-search failure.
         llm_config: Full LLM configuration, including the local model server address.
         representative_locations: Geocoded points used to describe and locate an area.
 
@@ -112,7 +113,7 @@ def fetch_impact_context(
     cleanup_impact_cache()
     context_llm = (context_llm or DEFAULT_CONTEXT_LLM).strip()
     context_provider = (context_provider or "llm-search").strip().lower()
-    if context_provider not in {"llm-search", "brave"}:
+    if context_provider not in {"llm-search", "brave", "tool-search"}:
         raise ValueError(f"Unknown context provider '{context_provider}'.")
     normalized_locations = _normalize_research_locations(representative_locations)
     cache_identity = _context_cache_identity(
@@ -122,7 +123,7 @@ def fetch_impact_context(
         normalized_locations,
         lm_studio_base_url=(llm_config.lm_studio_base_url if llm_config else None),
     )
-    max_age_days = 1 if context_provider == "brave" else MAX_CONTEXT_AGE_DAYS
+    max_age_days = 1 if context_provider != "llm-search" else MAX_CONTEXT_AGE_DAYS
 
     cached_context, cache_path = _load_recent_cache(
         context_type,
@@ -167,9 +168,10 @@ def fetch_impact_context(
 
     source_provider = context_provider
     source_model = context_llm
-    if context_provider == "brave":
+    if context_provider in {"brave", "tool-search"}:
         try:
-            context, cost_cents = _generate_context_brave(
+            generate = _generate_context_brave if context_provider == "brave" else _generate_context_tool_search
+            context, cost_cents = generate(
                 context_type,
                 name,
                 forecast_days,
@@ -180,10 +182,11 @@ def fetch_impact_context(
                 llm_config=llm_config,
                 representative_locations=normalized_locations,
             )
-        except (ContextResearchError, OSError, RuntimeError, TimeoutError, TypeError, ValueError) as exc:
-            brave_cost_cents = float(getattr(exc, "cost_cents", 0.0) or 0.0)
+        except (OpenAIError, ContextResearchError, OSError, RuntimeError, TimeoutError, TypeError, ValueError) as exc:
+            research_cost_cents = float(getattr(exc, "cost_cents", 0.0) or 0.0)
             logger.error(
-                "BRAVE CONTEXT FAILURE for %s: %s",
+                "%s CONTEXT FAILURE for %s: %s",
+                context_provider.upper(),
                 name,
                 exc,
                 exc_info=True,
@@ -203,11 +206,11 @@ def fetch_impact_context(
                     extra_context=extra_context,
                     representative_locations=normalized_locations,
                 )
-                cost_cents = brave_cost_cents + fallback_cost_cents
+                cost_cents = research_cost_cents + fallback_cost_cents
                 source_provider = "llm-search"
                 source_model = context_fallback_llm
             else:
-                context, cost_cents = "", brave_cost_cents
+                context, cost_cents = "", research_cost_cents
     else:
         context, cost_cents = _generate_context(
             context_type,
@@ -596,7 +599,7 @@ def _context_cache_identity(
     digest = hashlib.sha256(
         json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
     ).hexdigest()[:16]
-    return f"brave-{digest}"
+    return f"tool-search-{digest}" if provider == "tool-search" else f"brave-{digest}"
 
 
 def _generate_context_brave(
@@ -624,12 +627,54 @@ def _generate_context_brave(
         context_llm=context_llm,
     )
     settings = resolve_llm_settings(config, context_llm)
+    return _synthesize_research(research, settings, forecast_days, timezone_name, extra_context)
+
+
+def _generate_context_tool_search(
+    context_type: str,
+    name: str,
+    forecast_days: int,
+    timezone_name: str,
+    secrets: Secrets,
+    *,
+    context_llm: str,
+    extra_context: Optional[str],
+    llm_config: Optional[ForecastConfig],
+    representative_locations: tuple[ResearchLocation, ...],
+) -> tuple[str, float]:
+    config = llm_config or ForecastConfig(context_provider="tool-search", context_llm=context_llm)
+    settings = resolve_llm_settings(config, context_llm)
+    identity = _hosted_research_identity_block(name, context_type, representative_locations)
+    research = research_with_tools(
+        settings, name, context_type, representative_locations, identity,
+        get_local_now(timezone_name), extra_context, CACHE_DIR / "evidence",
+    )
+    return _synthesize_research(
+        research, settings, forecast_days, timezone_name, extra_context, model_directed=True,
+    )
+
+
+def _synthesize_research(
+    research: ResearchResult, settings: LLMSettings, forecast_days: int,
+    timezone_name: str, extra_context: Optional[str], *, model_directed: bool = False,
+) -> tuple[str, float]:
+    name = research.name
     system_prompt, user_prompt = _build_brave_synthesis_prompt(
         research,
         forecast_days=forecast_days,
         timezone_name=timezone_name,
         extra_context=extra_context,
     )
+
+    if model_directed:
+        local_now = get_local_now(timezone_name)
+        system_prompt += (
+            " Use at most three decision-relevant bullets per section. Historical plans and monitoring "
+            "reports can describe historical triggers. Omit their alarm settings unless evidence "
+            "confirms they still apply, or explicitly give the historical year with the value. "
+            f"The local issue time is {local_now.isoformat(timespec='minutes')}. Omit events whose "
+            "advertised end time has already passed. Omit events with unclear local impact. "
+        )
 
     synthesis_cost_cents = 0.0
     raw_model_text = ""
@@ -660,7 +705,7 @@ def _generate_context_brave(
             )
             if normalization_notes:
                 logger.warning(
-                    "Dropped %d unsupported or out-of-window event bullet(s) from Brave "
+                    "Dropped %d unsupported or out-of-window event bullet(s) from research "
                     "context synthesis for %s: %s",
                     len(normalization_notes),
                     name,
@@ -675,19 +720,22 @@ def _generate_context_brave(
             )
             if (
                 attempt == 0
+                and not model_directed
                 and event_source_markers
                 and not _has_substantive_upcoming_event_bullet(normalized_text)
             ):
                 validation_errors.append(
                     "accepted event evidence was not represented by a valid Upcoming Events bullet"
                 )
+            if model_directed and not extra_context and "[LOCAL]" in normalized_text:
+                validation_errors.append("LOCAL marker used without user-supplied context")
             if not _has_substantive_brave_bullet(normalized_text):
                 validation_errors.append("no evidence-based bullets")
                 validation_errors = list(dict.fromkeys(validation_errors))
             if not validation_errors:
                 break
             logger.warning(
-                "Brave context synthesis validation failed for %s (attempt %d/2): %s",
+                "Impact context synthesis validation failed for %s (attempt %d/2): %s",
                 name,
                 attempt + 1,
                 "; ".join(validation_errors),
@@ -710,7 +758,7 @@ def _generate_context_brave(
         )
     except OSError as exc:
         raise ContextResearchError(
-            f"Unable to store the private Brave synthesis sidecar for {name}: {exc}",
+            f"Unable to store the private impact synthesis sidecar for {name}: {exc}",
             cost_cents=synthesis_cost_cents + research.estimated_cost_cents,
         ) from exc
     if validation_errors:
@@ -1094,7 +1142,7 @@ def _store_brave_synthesis_sidecar(
     ).hexdigest()[:16]
     path = ensure_directory(CACHE_DIR / "evidence") / f"synthesis_{digest}.json"
     write_text_file(path, json.dumps(payload, indent=2, ensure_ascii=False))
-    logger.info("Stored private Brave synthesis sidecar at %s", path)
+    logger.info("Stored private impact synthesis sidecar at %s", path)
 
 
 def _build_hosted_context_prompt(
