@@ -69,3 +69,23 @@ def test_incomplete_translation_retries_then_falls_back(monkeypatch):
     assert calls == [(primary.model, {"reasoning_effort": "low"}, True)] * 2 + [
         (fallback.model, None, True),
     ]
+
+
+@pytest.mark.parametrize(("kind", "level"), [("location", "high"), ("area", "xhigh")])
+def test_local_qwen4_forecast_sends_configured_effort(monkeypatch, kind, level):
+    settings = LLMSettings("unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M", "local", "lmstudio")
+    monkeypatch.setattr(executor, "_snapshot_prompt", lambda *_: None)
+    calls = []
+
+    def generate(prompt, system, settings, *, reasoning, **kwargs):
+        calls.append(reasoning)
+        return _SOURCE
+
+    monkeypatch.setattr(executor, "generate_forecast_text", generate)
+    executor._generate_text_with_fallback(
+        ForecastConfig(), "forecast", "system", primary_settings=settings,
+        primary_choice=None, fallback_choice=None, snapshot_kind=kind,
+        snapshot_name="test", operation_label=kind,
+        reasoning_enabled=True, reasoning_level=level,
+    )
+    assert calls == [{"reasoning_effort": level}]

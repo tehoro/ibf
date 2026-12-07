@@ -31,9 +31,7 @@ def test_forecast_page_renders_llm_and_context_provenance(tmp_path: Path) -> Non
     assert "Context source: Gemini Google Search (gemini-3.5-flash)" in rendered
     assert "generated 28 July 2026 at 08:30 NZST" in rendered
     assert rendered.index("Data courtesy") < rendered.index("Forecast language model")
-    assert rendered.index("Forecast language model") < rendered.index(
-        "If you want to interactively request"
-    )
+    assert "chatgpt.com/g/" not in rendered
 
 
 def test_forecast_page_escapes_provenance_labels(tmp_path: Path) -> None:

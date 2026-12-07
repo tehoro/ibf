@@ -971,7 +971,9 @@ def _generate_location_text_with_adaptive_thinning(
                 correction_prompt,
                 correction_system,
                 correction_settings,
-                reasoning=None,
+                reasoning=_local_qwen4_reasoning(
+                    correction_settings, _as_bool(config.enable_reasoning), config.location_reasoning
+                ),
                 thinking_level=None,
             )
             forecast_cost += consume_last_cost_cents()
@@ -2536,11 +2538,15 @@ def _generate_text_with_fallback(
                 if settings.is_google
                 else None
             )
-            if translation_source is not None and settings.provider == "lmstudio" and re.search(
-                r"(?:^|[/_-])qwen4(?=$|[._:/-])", settings.model, re.IGNORECASE
-            ):
-                reasoning_payload = {"reasoning_effort": "low"}
-                logger.info("Using low Qwen4 reasoning effort for %s", operation_label)
+            if settings.provider == "lmstudio":
+                reasoning_payload = _local_qwen4_reasoning(
+                    settings,
+                    translation_source is not None or reasoning_enabled,
+                    "low" if translation_source is not None else reasoning_level,
+                )
+                if reasoning_payload:
+                    logger.info("Using %s Qwen4 reasoning effort for %s",
+                                reasoning_payload["reasoning_effort"], operation_label)
 
             attempt_prompt = prompt
             for attempt in range(2 if translation_source is not None else 1):
@@ -2691,6 +2697,22 @@ _REASONING_DISABLE = {"off", "disable", "disabled", "none", "false"}
 _REASONING_LEVELS = {"minimal", "low", "medium", "high", "auto"}
 _OPENAI_REASONING_MODEL_KEYWORDS = ("o1", "o3", "o4", "gpt-4.1", "gpt-5")
 _OPENROUTER_REASONING_MODEL_KEYWORDS = ("o1", "o3", "gpt-5", "grok")
+
+
+def _local_qwen4_reasoning(
+    settings: LLMSettings, enabled: bool, level: Optional[str],
+) -> Optional[dict]:
+    """Send the chat-completions effort for local Qwen4, including on correction requests."""
+    if not enabled or settings.provider != "lmstudio" or not re.search(
+        r"(?:^|[/_-])qwen4(?=$|[._:/-])", settings.model, re.IGNORECASE
+    ):
+        return None
+    if (level or "").partition(":")[0].strip().lower() == "xhigh":
+        return {"reasoning_effort": "xhigh"}
+    effort, _, disabled = _parse_reasoning_setting(level)
+    if disabled or effort == "auto":
+        return None
+    return {"reasoning_effort": "low" if effort == "minimal" else (effort or "high")}
 
 
 def _reasoning_payload(enabled: bool, level: Optional[str]) -> Optional[dict]:
